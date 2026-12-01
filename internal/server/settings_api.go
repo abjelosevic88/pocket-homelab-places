@@ -393,8 +393,8 @@ type exportDoc struct {
 
 func (s *Server) export(ctx context.Context, uid int64) exportDoc {
 	doc := exportDoc{App: "pocket-places", Version: Version, Exported: store.Now()}
-	doc.Places, _ = s.store.ListPlaces(ctx, uid, store.PlaceFilter{})
-	doc.Visits, _, _ = s.store.ListVisits(ctx, uid, store.VisitFilter{Oldest: true})
+	doc.Places, _ = s.exportPlaces(ctx, uid, nil)
+	doc.Visits, _ = s.exportVisits(ctx, uid, nil)
 	doc.Lists, _ = s.store.ListLists(ctx, uid)
 	doc.Entries, _ = s.store.ListEntries(ctx, uid, 0)
 	return doc

@@ -62,6 +62,7 @@ type PlaceFilter struct {
 	Near      *[2]float64
 	Radius    float64 // metres, with Near
 	Limit     int
+	IDs       []int64 // non-nil: only these places (the change feed)
 }
 
 const placeCols = `p.id, p.name, p.kind, p.cuisine, p.status, p.favourite, p.closed, p.rating, p.price, p.address, p.city, p.country, p.lat, p.lng,
@@ -105,8 +106,17 @@ func (p Place) Haystack() string {
 
 // ListPlaces lists one person's places.
 func (s *Store) ListPlaces(ctx context.Context, uid int64, f PlaceFilter) ([]Place, error) {
-	q := `SELECT ` + placeCols + ` FROM places p WHERE p.user_id = ?`
+	q := `SELECT ` + placeCols + placeFrom
 	args := []any{Today(), uid}
+	if f.IDs != nil {
+		if len(f.IDs) == 0 {
+			return []Place{}, nil
+		}
+		q += ` AND p.id IN (` + marks(len(f.IDs)) + `)`
+		for _, id := range f.IDs {
+			args = append(args, id)
+		}
+	}
 	if f.Status != "" {
 		q += ` AND p.status = ?`
 		args = append(args, f.Status)
@@ -184,6 +194,34 @@ func (s *Store) ListPlaces(ctx context.Context, uid int64, f PlaceFilter) ([]Pla
 	}
 	return out, nil
 }
+
+// placeFrom is whose places a listing reads: one person's (PlaceIDs too).
+const placeFrom = ` FROM places p WHERE p.user_id = ?`
+
+// PlaceIDs are the ids of every place ListPlaces lists with no filter.
+func (s *Store) PlaceIDs(ctx context.Context, uid int64) ([]int64, error) {
+	return s.ids(ctx, `SELECT p.id`+placeFrom+` ORDER BY p.id`, uid)
+}
+
+func (s *Store) ids(ctx context.Context, q string, args ...any) ([]int64, error) {
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// marks is n SQL placeholders.
+func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?,", n), ",") }
 
 func containsTag(tags, want string) bool {
 	for _, t := range SplitTags(tags) {
@@ -467,6 +505,16 @@ type VisitFilter struct {
 	Limit   int
 	Offset  int
 	Oldest  bool
+	IDs     []int64 // non-nil: only these visits (the change feed)
+}
+
+// visitFrom is whose visits a listing reads: one person's, with their
+// place's name, kind and town (VisitIDs too).
+const visitFrom = ` FROM visits v JOIN places p ON p.id = v.place_id WHERE v.user_id = ?`
+
+// VisitIDs are the ids of every visit ListVisits lists with no filter.
+func (s *Store) VisitIDs(ctx context.Context, uid int64) ([]int64, error) {
+	return s.ids(ctx, `SELECT v.id`+visitFrom+` ORDER BY v.id`, uid)
 }
 
 const visitCols = `v.id, v.place_id, v.date, v.time, v.planned, v.rating, v.notes, v.with_whom, v.minutes, v.spent, v.currency, v.money_tx_id, v.money_booked,
@@ -488,8 +536,17 @@ func scanVisit(sc scanner) (Visit, error) {
 
 // ListVisits lists visits, newest first; the total is before the limit.
 func (s *Store) ListVisits(ctx context.Context, uid int64, f VisitFilter) ([]Visit, int, error) {
-	where := ` FROM visits v JOIN places p ON p.id = v.place_id WHERE v.user_id = ?`
+	where := visitFrom
 	args := []any{uid}
+	if f.IDs != nil {
+		if len(f.IDs) == 0 {
+			return []Visit{}, 0, nil
+		}
+		where += ` AND v.id IN (` + marks(len(f.IDs)) + `)`
+		for _, id := range f.IDs {
+			args = append(args, id)
+		}
+	}
 	if f.PlaceID > 0 {
 		where += ` AND v.place_id = ?`
 		args = append(args, f.PlaceID)
@@ -546,7 +603,7 @@ func (s *Store) ListVisits(ctx context.Context, uid int64, f VisitFilter) ([]Vis
 
 // GetVisit reads one visit.
 func (s *Store) GetVisit(ctx context.Context, uid, id int64) (*Visit, error) {
-	v, err := scanVisit(s.DB.QueryRowContext(ctx, `SELECT `+visitCols+` FROM visits v JOIN places p ON p.id = v.place_id WHERE v.user_id = ? AND v.id = ?`, uid, id))
+	v, err := scanVisit(s.DB.QueryRowContext(ctx, `SELECT `+visitCols+visitFrom+` AND v.id = ?`, uid, id))
 	if err != nil {
 		return nil, notFound(err)
 	}
