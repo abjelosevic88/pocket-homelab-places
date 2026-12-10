@@ -18,7 +18,7 @@ import (
 )
 
 // fakeCapCore is a Pocket Core that vouches for link tokens
-// pcx_<alice|bob>_<search|day|widget|capture|read|write> from Pocket Hub
+// pcx_<alice|bob>_<search|day|widget|capture|waiting|decide|read|write> from Pocket Hub
 // and remembers the manifest Places registers with.
 type fakeCapCore struct {
 	*httptest.Server
@@ -30,7 +30,7 @@ func newCapApp(t *testing.T) (*app, *fakeCapCore) {
 	t.Helper()
 	fc := &fakeCapCore{}
 	scopes := map[string]string{"search": core.ScopeSearch, "day": core.ScopeDay, "widget": core.ScopeWidget, "capture": core.ScopeCapture,
-		"read": "places:read", "write": "places:write"}
+		"waiting": core.ScopeWaiting, "decide": core.ScopeDecide, "read": "places:read", "write": "places:write"}
 	fc.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -508,6 +508,19 @@ func TestPocketLinkScopes(t *testing.T) {
 		{"places:read", req("GET", "/api/v1/pocket/widget"), false},
 		{"places:read", req("GET", "/api/v1/pocket/search"), false},
 		{"places:write", req("POST", "/api/v1/pocket/capture"), false},
+		{core.ScopeWaiting, req("GET", "/api/v1/pocket/waiting?limit=5"), true},
+		{core.ScopeDecide, req("POST", "/api/v1/pocket/waiting"), true},
+		{core.ScopeWaiting, req("POST", "/api/v1/pocket/waiting"), false},
+		{core.ScopeDecide, req("GET", "/api/v1/pocket/waiting"), false},
+		{core.ScopeDecide, req("DELETE", "/api/v1/pocket/waiting"), false},
+		{core.ScopeWaiting, req("GET", "/api/v1/inbox"), false},
+		{core.ScopeDecide, req("POST", "/api/v1/inbox/1/accept"), false},
+		{core.ScopeDecide, req("PUT", "/api/v1/visits/1"), false},
+		{core.ScopeDecide, req("DELETE", "/api/v1/visits/1"), false},
+		{core.ScopeWidget, req("GET", "/api/v1/pocket/waiting"), false},
+		{core.ScopeCapture, req("POST", "/api/v1/pocket/waiting"), false},
+		{"places:read", req("GET", "/api/v1/pocket/waiting"), false},
+		{"places:write", req("POST", "/api/v1/pocket/waiting"), false},
 	} {
 		if got := linkAllows([]string{c.scope}, c.r); got != c.want {
 			t.Errorf("%s %s %s = %v, want %v", c.scope, c.r.Method, c.r.URL.Path, got, c.want)
@@ -542,7 +555,26 @@ func TestManifestCapabilities(t *testing.T) {
 	for _, o := range m["offers"].([]any) {
 		offered[o.(map[string]any)["scope"].(string)] = true
 	}
-	for _, sc := range []string{"places:read", "places:write", core.ScopeMoveExport, core.ScopeMoveImport, core.ScopeSearch, core.ScopeDay, core.ScopeWidget, core.ScopeCapture} {
+	waiting, _ := m["waiting"].(map[string]any)
+	if waiting == nil || waiting["what"] == "" || len(waiting["kinds"].([]any)) != 2 {
+		t.Fatalf("waiting: %v", waiting)
+	}
+	for i, want := range []string{"visit: rate/rating/primary log// dismiss//", "plan: went//primary rate/rating/ skip//"} {
+		k := waiting["kinds"].([]any)[i].(map[string]any)
+		got := k["kind"].(string) + ":"
+		for _, x := range k["actions"].([]any) {
+			act := x.(map[string]any)
+			if act["label"] == nil || act["what"] == nil {
+				t.Errorf("an action without words: %v", act)
+			}
+			got += fmt.Sprintf(" %v/%v/%v", act["action"], str(act["input"]), str(act["style"]))
+		}
+		if got != want || k["one"] == nil || k["many"] == nil {
+			t.Errorf("waiting kind %d = %q (%v), want %q", i, got, k, want)
+		}
+	}
+	for _, sc := range []string{"places:read", "places:write", core.ScopeMoveExport, core.ScopeMoveImport, core.ScopeSearch, core.ScopeDay, core.ScopeWidget, core.ScopeCapture,
+		core.ScopeWaiting, core.ScopeDecide} {
 		if !offered[sc] {
 			t.Errorf("%s is not offered", sc)
 		}

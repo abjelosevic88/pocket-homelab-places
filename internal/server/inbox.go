@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"math"
 	"net/http"
@@ -206,18 +207,23 @@ func inboxLine(it store.InboxItem) string {
 	if it.Amount > 0 {
 		parts = append(parts, "paid "+moneyText(it.Amount, it.Currency))
 	}
-	day := it.Date
-	if d, err := store.ParseDate(it.Date); err == nil {
-		switch it.Date {
-		case store.Today():
-			day = "today"
-		case store.AddDays(store.Today(), -1):
-			day = "yesterday"
-		default:
-			day = "on " + d.Format("Monday 2 January")
-		}
+	return it.PlaceName + " " + pastDay(it.Date) + ": " + strings.Join(parts, ", ")
+}
+
+// pastDay is a day that has been, as the cards say it: "today", "yesterday",
+// "on Tuesday 8 December".
+func pastDay(date string) string {
+	d, err := store.ParseDate(date)
+	if err != nil {
+		return date
 	}
-	return it.PlaceName + " " + day + ": " + strings.Join(parts, ", ")
+	switch date {
+	case store.Today():
+		return "today"
+	case store.AddDays(store.Today(), -1):
+		return "yesterday"
+	}
+	return "on " + d.Format("Monday 2 January")
 }
 
 func durationText(m int) string {
@@ -279,10 +285,31 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "past_plans": s.pastPlans(ctx, uid)})
 }
 
+// pastPlanWindow is the days a plan asks "did you go?": from the day after
+// it, for sixty days.
+func pastPlanWindow() (from, to string) {
+	return store.AddDays(store.Today(), -60), store.AddDays(store.Today(), -1)
+}
+
+// isPastPlan reports whether a visit is one of pastPlans.
+func isPastPlan(v *store.Visit) bool {
+	from, to := pastPlanWindow()
+	return v.Planned && v.Date >= from && v.Date <= to
+}
+
 // pastPlans are planned visits whose day is over.
 func (s *Server) pastPlans(ctx context.Context, uid int64) []store.Visit {
-	vs, _, _ := s.store.ListVisits(ctx, uid, store.VisitFilter{Planned: ptr(true), To: store.AddDays(store.Today(), -1), From: store.AddDays(store.Today(), -60)})
+	from, to := pastPlanWindow()
+	vs, _, _ := s.store.ListVisits(ctx, uid, store.VisitFilter{Planned: ptr(true), To: to, From: from})
 	return vs
+}
+
+// inboxAnswer is what the person says about a visit Places noticed.
+type inboxAnswer struct {
+	Rating   float64 `json:"rating"`
+	Notes    string  `json:"notes"`
+	WithWhom string  `json:"with_whom"`
+	Spent    *int64  `json:"spent"`
 }
 
 // handleInboxAccept turns an inbox item into a visit: when, how long, what
@@ -295,17 +322,23 @@ func (s *Server) handleInboxAccept(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err, "inbox")
 		return
 	}
-	var in struct {
-		Rating   float64 `json:"rating"`
-		Notes    string  `json:"notes"`
-		WithWhom string  `json:"with_whom"`
-		Spent    *int64  `json:"spent"`
-	}
+	var in inboxAnswer
 	_ = decode(r, &in)
+	v, err := s.acceptInbox(ctx, uid, it, in, nil)
+	if err != nil {
+		s.fail(w, err, "add visit")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"visit": v})
+}
+
+// acceptInbox logs the visit of an inbox item (unless the person logged one
+// at the place that day already) and marks the item done. then, when given,
+// runs in the transaction that marks it, with the visit.
+func (s *Server) acceptInbox(ctx context.Context, uid int64, it *store.InboxItem, in inboxAnswer, then func(tx *sql.Tx, v *store.Visit) error) (*store.Visit, error) {
 	p, err := s.store.GetPlace(ctx, uid, it.PlaceID)
 	if err != nil {
-		s.fail(w, err, "place")
-		return
+		return nil, err
 	}
 	st, _ := s.store.GetSettings(ctx, uid)
 	v := store.Visit{PlaceID: it.PlaceID, Date: it.Date, Time: it.Time, Minutes: it.Minutes, Rating: in.Rating, Notes: strings.TrimSpace(in.Notes),
@@ -316,13 +349,18 @@ func (s *Server) handleInboxAccept(w http.ResponseWriter, r *http.Request) {
 	if !s.store.HasVisitOn(ctx, uid, p.ID, it.Date) {
 		s.fileWithTrip(ctx, uid, &v)
 		if err := s.store.CreateVisit(ctx, uid, &v); err != nil {
-			s.fail(w, err, "add visit")
-			return
+			return nil, err
 		}
 		s.publish(ctx, uid, "places.visit_logged", "visit:"+itoa(v.ID), visitPayload(&v))
 	}
-	_ = s.store.SetInboxStatus(ctx, uid, it.ID, store.InboxDone)
-	writeJSON(w, http.StatusOK, map[string]any{"visit": v})
+	var keep func(tx *sql.Tx) error
+	if then != nil {
+		keep = func(tx *sql.Tx) error { return then(tx, &v) }
+	}
+	if err := s.store.SetInboxStatusThen(ctx, uid, it.ID, store.InboxDone, keep); err != nil && then != nil {
+		return nil, err
+	}
+	return &v, nil
 }
 
 func (s *Server) handleInboxDismiss(w http.ResponseWriter, r *http.Request) {

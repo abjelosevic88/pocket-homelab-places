@@ -40,7 +40,9 @@ var portable = &core.Portable{
 // in pocket-homelab-core): Pocket Search finds places, lists and visits,
 // Pocket Day reads a day's visits, plans and saved places, Pocket Hub shows
 // what is planned and what waits to be tried, and keeps a quick line as a
-// place to try. Each pocket:* scope opens its one route only.
+// place to try, and lists the visits to rate and the plans whose day passed
+// in "Needs you", where each is settled with one tap (waiting.go). Each
+// pocket:* scope opens its one route only.
 var capabilities = core.Capabilities{
 	Search: &core.Searchable{What: "Your places by name, kind, cuisine, town, tags and notes, your lists by name, and your visits by their notes",
 		Kinds: []string{"place", "visit", "list"}, Bangs: []string{"places", "place", "eat"}},
@@ -49,6 +51,7 @@ var capabilities = core.Capabilities{
 	Capture: &core.QuickCapture{Kinds: []core.CaptureKind{
 		{Kind: "place", Label: "Place to try", What: "A place you want to try, by its name, in Pocket Places", Fields: []string{"title"}},
 	}},
+	Waiting: waitingList,
 }
 
 type linkRoute struct {

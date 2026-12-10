@@ -15,8 +15,8 @@ import (
 	"github.com/abjelosevic88/pocket-homelab-places/internal/store"
 )
 
-// The four routes behind `capabilities` (links.go): /api/v1/pocket/search,
-// /day/{date}, /widget and /capture. Each runs as the request's person and
+// Four of the routes behind `capabilities` (links.go): /api/v1/pocket/search,
+// /day/{date}, /widget and /capture (/waiting is in waiting.go). Each runs as the request's person and
 // sees only their own places, visits and lists, as the app's own routes do.
 // The SDK's handlers check and cap what goes in and out. Nothing here asks
 // another app or the internet.

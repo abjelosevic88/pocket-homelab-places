@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -231,9 +232,21 @@ func (s *Server) handleUpdateVisit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	if err := s.store.UpdateVisit(ctx, uid, v, before.PlaceID); err != nil {
+	out, err := s.saveVisit(ctx, uid, v, before, nil)
+	if err != nil {
 		s.fail(w, err, "save visit")
 		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// saveVisit stores a changed visit and carries the change on: the
+// transaction Places booked, the plan's calendar event, the "how was it?" of
+// that place and day, the event on the bus. then, when given, runs in the
+// transaction that stores the visit.
+func (s *Server) saveVisit(ctx context.Context, uid int64, v *store.Visit, before store.Visit, then func(tx *sql.Tx) error) (map[string]any, error) {
+	if err := s.store.UpdateVisitThen(ctx, uid, v, before.PlaceID, then); err != nil {
+		return nil, err
 	}
 	out := map[string]any{}
 	if v.MoneyBooked && (v.Spent != before.Spent || v.Date != before.Date || v.Currency != before.Currency || v.PlaceID != before.PlaceID) {
@@ -254,7 +267,7 @@ func (s *Server) handleUpdateVisit(w http.ResponseWriter, r *http.Request) {
 		topic = "places.visit_planned"
 	}
 	s.publish(ctx, uid, topic, "visit:"+itoa(v.ID), visitPayload(nv))
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }
 
 func (s *Server) handleDeleteVisit(w http.ResponseWriter, r *http.Request) {
@@ -269,14 +282,23 @@ func (s *Server) handleDeleteVisit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "this app may only remove the visits it added")
 		return
 	}
-	if err := s.store.DeleteVisit(ctx, uid, v.ID); err != nil {
+	if err := s.removeVisit(ctx, uid, v, nil); err != nil {
 		s.fail(w, err, "delete visit")
 		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// removeVisit deletes a visit and what Places made for it elsewhere. then,
+// when given, runs in the transaction that deletes it.
+func (s *Server) removeVisit(ctx context.Context, uid int64, v *store.Visit, then func(tx *sql.Tx) error) error {
+	if err := s.store.DeleteVisitThen(ctx, uid, v.ID, then); err != nil {
+		return err
 	}
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	s.dropVisitLinks(cctx, uid, v)
-	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 // dropVisitLinks removes what Places made for a visit that is gone: the

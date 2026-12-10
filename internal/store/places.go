@@ -669,18 +669,21 @@ func (s *Store) CreateVisit(ctx context.Context, uid int64, v *Visit) error {
 
 // UpdateVisit saves a visit; it may move to another of the person's places.
 func (s *Store) UpdateVisit(ctx context.Context, uid int64, v *Visit, oldPlace int64) error {
+	return s.UpdateVisitThen(ctx, uid, v, oldPlace, nil)
+}
+
+// UpdateVisitThen saves a visit and runs then in the same transaction (a
+// receipt that must be kept with the change, or not at all).
+func (s *Store) UpdateVisitThen(ctx context.Context, uid int64, v *Visit, oldPlace int64, then func(tx *sql.Tx) error) error {
 	v.clean()
 	if _, err := s.GetPlace(ctx, uid, v.PlaceID); err != nil {
 		return err
 	}
 	v.UpdatedAt = Now()
-	res, err := s.DB.ExecContext(ctx, `UPDATE visits SET place_id=?, date=?, time=?, planned=?, rating=?, notes=?, with_whom=?, minutes=?, spent=?, currency=?, trip_id=?, trip_name=?, updated_at=?
+	err := s.execThen(ctx, then, `UPDATE visits SET place_id=?, date=?, time=?, planned=?, rating=?, notes=?, with_whom=?, minutes=?, spent=?, currency=?, trip_id=?, trip_name=?, updated_at=?
 		WHERE user_id = ? AND id = ?`, v.PlaceID, v.Date, v.Time, boolInt(v.Planned), v.Rating, v.Notes, v.WithWhom, v.Minutes, v.Spent, v.Currency, nullI(v.TripID), v.TripName, v.UpdatedAt, uid, v.ID)
 	if err != nil {
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
 	}
 	_ = s.AfterVisit(ctx, uid, v.PlaceID)
 	if oldPlace > 0 && oldPlace != v.PlaceID {
@@ -694,14 +697,43 @@ func (s *Store) UpdateVisit(ctx context.Context, uid int64, v *Visit, oldPlace i
 
 // DeleteVisit removes a visit.
 func (s *Store) DeleteVisit(ctx context.Context, uid, id int64) error {
+	return s.DeleteVisitThen(ctx, uid, id, nil)
+}
+
+// DeleteVisitThen removes a visit and runs then in the same transaction.
+func (s *Store) DeleteVisitThen(ctx context.Context, uid, id int64, then func(tx *sql.Tx) error) error {
 	v, err := s.GetVisit(ctx, uid, id)
 	if err != nil {
 		return err
 	}
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM visits WHERE user_id = ? AND id = ?`, uid, id); err != nil {
+	if err := s.execThen(ctx, then, `DELETE FROM visits WHERE user_id = ? AND id = ?`, uid, id); err != nil {
 		return err
 	}
 	return s.AfterVisit(ctx, uid, v.PlaceID)
+}
+
+// execThen runs one statement and then, when given, in one transaction: both
+// happen or neither. A statement that touched no row is ErrNotFound. then
+// must use the transaction it gets (the store has one connection).
+func (s *Store) execThen(ctx context.Context, then func(tx *sql.Tx) error, query string, args ...any) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if then != nil {
+		if err := then(tx); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // SetVisitMoney remembers the Pocket Money transaction of a visit.
@@ -967,14 +999,12 @@ func (s *Store) NoteInbox(ctx context.Context, uid int64, it InboxItem) (bool, e
 
 // SetInboxStatus marks an item done or dismissed (or open again).
 func (s *Store) SetInboxStatus(ctx context.Context, uid, id int64, status string) error {
-	res, err := s.DB.ExecContext(ctx, `UPDATE inbox SET status = ?, updated_at = ? WHERE user_id = ? AND id = ?`, status, Now(), uid, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.SetInboxStatusThen(ctx, uid, id, status, nil)
+}
+
+// SetInboxStatusThen marks an item and runs then in the same transaction.
+func (s *Store) SetInboxStatusThen(ctx context.Context, uid, id int64, status string, then func(tx *sql.Tx) error) error {
+	return s.execThen(ctx, then, `UPDATE inbox SET status = ?, updated_at = ? WHERE user_id = ? AND id = ?`, status, Now(), uid, id)
 }
 
 // CloseInboxFor marks the open item for a place and day done (a visit was logged by hand).

@@ -35,6 +35,7 @@ type Server struct {
 	calMu     sync.Mutex // one calendar change at a time
 	moneyMu   sync.Mutex // Pocket Money bookings are serialized
 	captureMu sync.Mutex // quick lines from other apps are kept one at a time
+	decideMu  sync.Map   // user id → *sync.Mutex: a person's decisions on what waits are taken one at a time
 
 	oidcMu sync.Mutex
 	oidc   *oidcProvider // for the issuer in use; rebuilt when it changes
